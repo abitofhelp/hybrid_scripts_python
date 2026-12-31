@@ -32,30 +32,20 @@ class GoAdapter(LanguageAdapter):
 
     def is_domain_allowed_import(self, import_path: str) -> bool:
         """
-        Check if an import is allowed in Go Domain layer.
+        Check if an import from outside the project's layers is allowed in
+        the Go Domain layer.
 
-        Go stdlib imports are allowed (no dots = stdlib single-word package,
-        or paths without hostname like 'encoding/json').
+        Only the standard library is allowed: the Go standards keep the
+        domain free of module requirements, so golang.org/x/* and every
+        other module are refused.  Imports of the project's own domain
+        packages never reach this check, because they resolve to the
+        domain layer first.
+
+        A standard-library path has no dot in its first element (fmt,
+        encoding/json); a module path starts with a host name
+        (golang.org/x/text, github.com/someone/domain).
         """
-        # Go stdlib packages don't have dots (e.g., fmt, os, errors, context)
-        # Multi-word stdlib paths also don't have dots (e.g., encoding/json)
-        if '.' not in import_path:
-            return True
-
-        # golang.org/x/* is quasi-official extended stdlib
-        if import_path.startswith('golang.org/x/'):
-            return True
-
-        # Project config packages (unlikely in Go but keep for consistency)
-        normalized = import_path.lower()
-        if normalized.endswith('_config'):
-            return True
-
-        # Project-local domain packages
-        if '/domain/' in import_path or import_path.endswith('/domain'):
-            return True
-
-        return False
+        return '.' not in import_path.split('/', 1)[0]
 
     @property
     def name(self) -> str:
@@ -145,6 +135,38 @@ class GoAdapter(LanguageAdapter):
 
         return None
 
+    @staticmethod
+    def required_modules(gomod_content: str, direct_only: bool = False) -> Set[str]:
+        """
+        Return the module paths a go.mod requires.
+
+        Handles single-line require directives and every require block
+        (go mod tidy writes direct and indirect requirements in separate
+        blocks).  Comments are ignored, except the "// indirect" marker:
+        with direct_only, requirements marked indirect are left out.  An
+        indirect requirement is an entry of the module graph (a layer's
+        go.mod lists the modules its dependencies require), not an import.
+        """
+        required: Set[str] = set()
+        in_block = False
+        for raw in gomod_content.splitlines():
+            code, _, comment = raw.partition('//')
+            line = code.strip()
+            if direct_only and comment.strip().startswith('indirect'):
+                continue
+            if in_block:
+                if line == ')':
+                    in_block = False
+                elif line:
+                    required.add(line.split()[0])
+            elif re.match(r'^require\s*\($', line):
+                in_block = True
+            else:
+                match = re.match(r'^require\s+(\S+)\s+\S+', line)
+                if match:
+                    required.add(match.group(1))
+        return required
+
     def validate_config(self, project_root: Path, layers_present: Set[str]) -> Tuple[bool, List[str]]:
         """Validate go.mod files are configured correctly."""
         valid = True
@@ -164,35 +186,31 @@ class GoAdapter(LanguageAdapter):
                 messages.append(f"  ⚠ {layer:15} - no go.mod file")
                 continue
 
-            layer_deps = set()
             try:
-                with open(gomod_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-
-                    module_path = self._get_module_path(project_root)
-
-                    # Match single-line require: require github.com/... v0.0.0
-                    for match in re.finditer(r'^\s*require\s+([^\s(]+)\s+v', content, re.MULTILINE):
-                        dep = match.group(1)
-                        dep_layer = self.get_layer_from_import(dep, project_root)
-                        if dep_layer:
-                            layer_deps.add(dep_layer)
-
-                    # Match multi-line require block: require ( ... )
-                    require_block = re.search(r'require\s*\((.*?)\)', content, re.DOTALL)
-                    if require_block:
-                        block_content = require_block.group(1)
-                        # Match each package line in the block
-                        for match in re.finditer(r'^\s*([^\s]+)\s+v', block_content, re.MULTILINE):
-                            dep = match.group(1)
-                            dep_layer = self.get_layer_from_import(dep, project_root)
-                            if dep_layer:
-                                layer_deps.add(dep_layer)
-
+                content = gomod_path.read_text(encoding='utf-8')
             except Exception as e:
                 messages.append(f"  ❌ {layer:15} - error reading go.mod: {e}")
                 valid = False
                 continue
+
+            required = self.required_modules(content)
+
+            # The Go standards keep the domain's go.mod free of requirements,
+            # direct or indirect: the domain depends on nothing.
+            if layer == 'domain' and required:
+                messages.append(f"  ❌ {layer:15} - go.mod must have no requirements; "
+                                f"found: {', '.join(sorted(required))}")
+                valid = False
+                continue
+
+            # Layer rules judge direct requirements only; an indirect entry
+            # (presentation listing domain because application requires
+            # it) is not a dependency of the layer itself.
+            layer_deps = set()
+            for dep in self.required_modules(content, direct_only=True):
+                dep_layer = self.get_layer_from_import(dep, project_root)
+                if dep_layer:
+                    layer_deps.add(dep_layer)
 
             allowed_deps = layer_rules.get(layer, set())
             forbidden = layer_deps - allowed_deps

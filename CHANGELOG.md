@@ -16,10 +16,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   container. Podman now runs with `--userns=keep-id --user 0:0`. The
   `--root` diagnostic option is removed (dev_containers#6).
 
+- `arch_guard` (Go) allows only the standard library in the domain, as the
+  Go standards require. It no longer accepts `golang.org/x/*`, external
+  paths containing `domain`, or paths ending in `_config`. It also refuses
+  any requirement, direct or indirect, in `domain/go.mod`.
+
 ### Added
 
 - `tests/test_container_run.py`: host identity and command-assembly tests
   for the launcher.
+- `tests/test_go_per_layer_layout.py`: tests for the Go per-layer layout in
+  `arch_guard` and `brand_project`.
+
+### Fixed
+
+- `brand_project` verifies the Go per-layer module layout (`domain`,
+  `application`, `infrastructure`, and either `api` for a library or
+  `presentation`, `bootstrap` and `cmd` for an application, each layer with
+  its own `go.mod`, plus `go.work`, `tools` and the test modules) instead of
+  the old `internal/` layout (#24).
+- `arch_guard` (Go) reads every `require` block of a layer's `go.mod`, not
+  only the first, and judges the layer rules on direct requirements; an
+  indirect entry is part of the module graph, not a dependency of the layer.
 
 
 ### Changed

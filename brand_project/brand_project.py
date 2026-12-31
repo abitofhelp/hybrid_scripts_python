@@ -180,7 +180,15 @@ def validate_generated_project(target_dir: Path, language: Language) -> Tuple[bo
             common_dirs.extend(["src/bootstrap", "src/presentation", "src/application", "src/domain",
                                "src/infrastructure", "test/unit", "test/integration", "test/common"])
     elif language == Language.GO:
-        common_dirs.extend(["internal/domain", "internal/application", "internal/infrastructure"])
+        # Per-layer modules (Go standards): a library has an api layer in
+        # place of presentation, bootstrap and cmd.  The tools module and
+        # the test modules sit beside the layers.
+        common_dirs.extend(["domain", "application", "infrastructure",
+                            "tools", "test/integration"])
+        if (target_dir / "api").is_dir():
+            common_dirs.append("api")
+        else:
+            common_dirs.extend(["presentation", "bootstrap", "cmd", "test/e2e"])
 
     for dir_path in common_dirs:
         if not (target_dir / dir_path).is_dir():
@@ -191,7 +199,11 @@ def validate_generated_project(target_dir: Path, language: Language) -> Tuple[bo
     if language == Language.ADA:
         common_files.extend(["alire.toml", "test/alire.toml"])
     elif language == Language.GO:
-        common_files.append("go.mod")
+        common_files.extend(["go.mod", "go.work"])
+        # Every layer is its own module.
+        layers = ["domain", "application", "infrastructure", "tools"]
+        layers += ["api"] if (target_dir / "api").is_dir() else ["presentation", "bootstrap"]
+        common_files.extend(f"{layer}/go.mod" for layer in layers)
 
     for file_path in common_files:
         if not (target_dir / file_path).is_file():
